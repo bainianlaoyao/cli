@@ -112,11 +112,24 @@ func shadowBranches(t *testing.T, dir string) []string {
 // AssertNoShadowBranches asserts that no shadow branches (entire/*) remain,
 // excluding entire/checkpoints/*. Shadow branches should be cleaned up after
 // commits condense session data to the metadata branch.
+//
+// Polls briefly because shadow branch deletion in the post-commit hook runs
+// immediately after the checkpoint branch is written but is not atomic with it.
 func AssertNoShadowBranches(t *testing.T, dir string) {
 	t.Helper()
-	shadow := shadowBranches(t, dir)
-	assert.Empty(t, shadow,
-		"shadow branches should be cleaned up after commit, found: %v", shadow)
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		shadow := shadowBranches(t, dir)
+		if len(shadow) == 0 {
+			return
+		}
+		if time.Now().After(deadline) {
+			assert.Empty(t, shadow,
+				"shadow branches should be cleaned up after commit, found: %v", shadow)
+			return
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
 }
 
 // AssertHasShadowBranches asserts that at least one shadow branch (entire/*)
