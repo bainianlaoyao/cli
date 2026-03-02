@@ -55,9 +55,10 @@ func (d *Droid) IsTransientError(out Output, err error) bool {
 }
 
 // droidSettings represents the ~/.factory/settings.json structure used for
-// BYOK (Bring Your Own Key) configuration.
+// BYOK (Bring Your Own Key) configuration and session defaults.
 type droidSettings struct {
-	CustomModels []droidCustomModel `json:"customModels,omitempty"`
+	CustomModels           []droidCustomModel    `json:"customModels,omitempty"`
+	SessionDefaultSettings *droidSessionDefaults `json:"sessionDefaultSettings,omitempty"`
 }
 
 type droidCustomModel struct {
@@ -67,6 +68,13 @@ type droidCustomModel struct {
 	APIKey         string `json:"apiKey"`
 	Provider       string `json:"provider"`
 	MaxOutputToken int    `json:"maxOutputTokens"`
+}
+
+// droidSessionDefaults configures interactive-mode defaults (model, autonomy, etc.).
+type droidSessionDefaults struct {
+	Model           string `json:"model,omitempty"`
+	AutonomyMode    string `json:"autonomyMode,omitempty"`
+	ReasoningEffort string `json:"reasoningEffort,omitempty"`
 }
 
 const (
@@ -124,6 +132,12 @@ func (d *Droid) Bootstrap() error {
 	if !found {
 		settings.CustomModels = append(settings.CustomModels, byokModel)
 	}
+
+	// Set the BYOK model as the default for interactive mode.
+	if settings.SessionDefaultSettings == nil {
+		settings.SessionDefaultSettings = &droidSessionDefaults{}
+	}
+	settings.SessionDefaultSettings.Model = droidCustomModelBaseID
 
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil {
@@ -187,7 +201,7 @@ func (d *Droid) StartSession(ctx context.Context, dir string) (Session, error) {
 	for attempt := range maxAttempts {
 		name := fmt.Sprintf("droid-test-%d", time.Now().UnixNano())
 		var err error
-		s, err = NewTmuxSession(name, dir, nil, "env", "ENTIRE_TEST_TTY=0", d.Binary(), "--model", defaultDroidModel, "--skip-permissions-unsafe")
+		s, err = NewTmuxSession(name, dir, nil, "env", "ENTIRE_TEST_TTY=0", d.Binary())
 		if err != nil {
 			return nil, err
 		}
