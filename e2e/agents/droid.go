@@ -21,6 +21,7 @@ func init() {
 		return
 	}
 	Register(&Droid{})
+	RegisterGate("factoryai-droid", 2)
 }
 
 // Droid implements the Agent interface for Factory AI Droid.
@@ -29,7 +30,7 @@ type Droid struct{}
 func (d *Droid) Name() string               { return "factoryai-droid" }
 func (d *Droid) Binary() string             { return "droid" }
 func (d *Droid) EntireAgent() string        { return "factoryai-droid" }
-func (d *Droid) PromptPattern() string      { return `>` }
+func (d *Droid) PromptPattern() string      { return `│ >` }
 func (d *Droid) TimeoutMultiplier() float64 { return 1.5 }
 
 func (d *Droid) IsTransientError(out Output, err error) bool {
@@ -179,18 +180,30 @@ func (d *Droid) RunPrompt(ctx context.Context, dir string, prompt string, opts .
 }
 
 func (d *Droid) StartSession(ctx context.Context, dir string) (Session, error) {
-	name := fmt.Sprintf("droid-test-%d", time.Now().UnixNano())
-	s, err := NewTmuxSession(name, dir, nil, "env", "ENTIRE_TEST_TTY=0", d.Binary(), "--model", defaultDroidModel, "--skip-permissions-unsafe")
-	if err != nil {
-		return nil, err
-	}
+	const maxAttempts = 3
 
-	// Wait for the interactive prompt indicator.
-	if _, err := s.WaitFor(`>`, 30*time.Second); err != nil {
-		_ = s.Close()
-		return nil, fmt.Errorf("waiting for startup prompt: %w", err)
-	}
-	s.stableAtSend = ""
+	var s *TmuxSession
+	var lastErr error
+	for attempt := range maxAttempts {
+		name := fmt.Sprintf("droid-test-%d", time.Now().UnixNano())
+		var err error
+		s, err = NewTmuxSession(name, dir, nil, "env", "ENTIRE_TEST_TTY=0", d.Binary(), "--model", defaultDroidModel, "--skip-permissions-unsafe")
+		if err != nil {
+			return nil, err
+		}
 
-	return s, nil
+		// Wait for the interactive prompt indicator.
+		if _, err := s.WaitFor(d.PromptPattern(), 30*time.Second); err != nil {
+			_ = s.Close()
+			if attempt < maxAttempts-1 {
+				lastErr = err
+				fmt.Fprintf(os.Stderr, "droid startup attempt %d/%d failed: %s\n", attempt+1, maxAttempts, err)
+				continue
+			}
+			return nil, fmt.Errorf("droid failed to start after %d attempts: %w", maxAttempts, err)
+		}
+		s.stableAtSend = ""
+		return s, nil
+	}
+	return nil, fmt.Errorf("droid failed to start after %d attempts: %w", maxAttempts, lastErr)
 }
