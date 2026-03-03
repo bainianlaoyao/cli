@@ -31,7 +31,7 @@ func (d *Droid) Name() string               { return "factoryai-droid" }
 func (d *Droid) Binary() string             { return "droid" }
 func (d *Droid) EntireAgent() string        { return "factoryai-droid" }
 func (d *Droid) PromptPattern() string      { return `⛬|│ >` }
-func (d *Droid) TimeoutMultiplier() float64 { return 1.5 }
+func (d *Droid) TimeoutMultiplier() float64 { return 2.0 }
 
 func (d *Droid) IsTransientError(out Output, err error) bool {
 	if err == nil {
@@ -194,7 +194,7 @@ func (d *Droid) RunPrompt(ctx context.Context, dir string, prompt string, opts .
 }
 
 func (d *Droid) StartSession(ctx context.Context, dir string) (Session, error) {
-	const maxAttempts = 3
+	const maxAttempts = 2
 
 	var s *TmuxSession
 	var lastErr error
@@ -206,8 +206,12 @@ func (d *Droid) StartSession(ctx context.Context, dir string) (Session, error) {
 			return nil, err
 		}
 
+		// Resize so droid's full-screen TUI has room to render the prompt area.
+		// The default 80x24 pane is too small — droid's splash + prompt needs ~30 lines.
+		_ = exec.Command("tmux", "resize-window", "-t", name, "-x", "200", "-y", "50").Run()
+
 		// Wait for the interactive prompt indicator.
-		if _, err := s.WaitFor(d.PromptPattern(), 30*time.Second); err != nil {
+		if _, err := s.WaitFor(d.PromptPattern(), 60*time.Second); err != nil {
 			_ = s.Close()
 			if attempt < maxAttempts-1 {
 				lastErr = err

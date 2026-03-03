@@ -365,7 +365,8 @@ func (s *RepoState) StartSession(t *testing.T, ctx context.Context) agents.Sessi
 // pane content to ConsoleLog after the wait completes (success or failure).
 func (s *RepoState) WaitFor(t *testing.T, session agents.Session, pattern string, timeout time.Duration) {
 	t.Helper()
-	content, err := session.WaitFor(pattern, timeout)
+	scaled := time.Duration(float64(timeout) * s.Agent.TimeoutMultiplier())
+	content, err := session.WaitFor(pattern, scaled)
 	fmt.Fprintf(s.ConsoleLog, "> pane after WaitFor(%q):\n%s\n", pattern, content)
 	if err != nil {
 		t.Fatalf("WaitFor(%q): %v", pattern, err)
