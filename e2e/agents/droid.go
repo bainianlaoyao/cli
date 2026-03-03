@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"syscall"
@@ -31,7 +32,7 @@ type Droid struct{}
 func (d *Droid) Name() string               { return "factoryai-droid" }
 func (d *Droid) Binary() string             { return "droid" }
 func (d *Droid) EntireAgent() string        { return "factoryai-droid" }
-func (d *Droid) PromptPattern() string      { return `⛬|[│|] >` }
+func (d *Droid) PromptPattern() string      { return `[│|] >` }
 func (d *Droid) TimeoutMultiplier() float64 { return 2.0 }
 
 func (d *Droid) IsTransientError(out Output, err error) bool {
@@ -87,16 +88,22 @@ const (
 )
 
 type droidStartupConfig struct {
-	attempts int
-	timeout  time.Duration
-	warmup   bool
+	attempts          int
+	timeout           time.Duration
+	warmup            bool
+	handshakeTimeout  time.Duration
+	handshakeAttempts int
+	handshakeRestarts int
 }
 
 func droidStartupConfigFromEnv() droidStartupConfig {
 	cfg := droidStartupConfig{
-		attempts: 2,
-		timeout:  60 * time.Second,
-		warmup:   false,
+		attempts:          2,
+		timeout:           60 * time.Second,
+		warmup:            false,
+		handshakeTimeout:  45 * time.Second,
+		handshakeAttempts: 2,
+		handshakeRestarts: 1,
 	}
 
 	if os.Getenv("CI") != "" {
@@ -123,23 +130,46 @@ func droidStartupConfigFromEnv() droidStartupConfig {
 			cfg.warmup = true
 		}
 	}
+	if raw := os.Getenv("E2E_DROID_HANDSHAKE_TIMEOUT"); raw != "" {
+		if v, err := time.ParseDuration(raw); err == nil && v > 0 {
+			cfg.handshakeTimeout = v
+		}
+	}
+	if raw := os.Getenv("E2E_DROID_HANDSHAKE_ATTEMPTS"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v > 0 {
+			cfg.handshakeAttempts = v
+		}
+	}
+	if raw := os.Getenv("E2E_DROID_HANDSHAKE_RESTARTS"); raw != "" {
+		if v, err := strconv.Atoi(raw); err == nil && v >= 0 {
+			cfg.handshakeRestarts = v
+		}
+	}
 
 	return cfg
 }
 
 func droidStartupReadyPattern() string {
-	return `(?s)(⛬|[│|] >|ENTER to send.*Current folder:|Current folder:.*ENTER to send)`
+	return `(?s)([│|] >|ENTER to send.*Current folder:|Current folder:.*ENTER to send)`
 }
 
 func droidPromptReady(content string) bool {
-	return strings.Contains(content, "⛬") ||
-		strings.Contains(content, "│ >") ||
+	return strings.Contains(content, "│ >") ||
 		strings.Contains(content, "| >")
 }
 
 func droidStartupMarkersReady(content string) bool {
 	return strings.Contains(content, "ENTER to send") &&
 		strings.Contains(content, "Current folder:")
+}
+
+func droidHandshakeToken() string {
+	return fmt.Sprintf("ENTIRE_E2E_READY_%d", time.Now().UnixNano())
+}
+
+func droidHandshakePrompt(token string) string {
+	return "E2E handshake check. Reply with exactly this token and nothing else: " + token +
+		". Do not edit files, run commands, or commit."
 }
 
 func (d *Droid) Bootstrap() error {
@@ -260,10 +290,12 @@ func (d *Droid) RunPrompt(ctx context.Context, dir string, prompt string, opts .
 }
 
 func (d *Droid) StartSession(ctx context.Context, dir string) (Session, error) {
+	_ = ctx
 	cfg := droidStartupConfigFromEnv()
 
 	var s *TmuxSession
 	var lastErr error
+	handshakeRestartsLeft := cfg.handshakeRestarts
 	for attempt := range cfg.attempts {
 		name := fmt.Sprintf("droid-test-%d", time.Now().UnixNano())
 		var err error
@@ -288,34 +320,57 @@ func (d *Droid) StartSession(ctx context.Context, dir string) (Session, error) {
 			return nil, fmt.Errorf("droid failed to start after %d attempts: %w", cfg.attempts, err)
 		}
 
-		// Phase 2: wait for the input prompt indicator used by test waits.
-		if _, err := s.WaitFor(d.PromptPattern(), cfg.timeout); err != nil {
-			content := s.Capture()
-
-			// Some CI runs render startup markers but never paint the glyph prompt
-			// before first input. Treat marker-ready as usable for startup.
-			if droidStartupMarkersReady(content) {
-				fmt.Fprintf(os.Stderr, "droid startup attempt %d/%d: prompt not visible, continuing with startup markers only\n", attempt+1, cfg.attempts)
-				s.stableAtSend = ""
-				return s, nil
+		// Phase 2: active handshake verifies the session can receive and answer prompts.
+		handshakeOK := false
+		for hAttempt := 1; hAttempt <= cfg.handshakeAttempts; hAttempt++ {
+			token, err := d.performHandshake(s, cfg.handshakeTimeout)
+			if err == nil {
+				handshakeOK = true
+				fmt.Fprintf(os.Stderr, "droid startup handshake succeeded on attempt %d/%d (token=%s)\n", hAttempt, cfg.handshakeAttempts, token)
+				break
 			}
-
-			_ = s.Close()
-
-			state := fmt.Sprintf("prompt=%t startup_markers=%t", droidPromptReady(content), droidStartupMarkersReady(content))
-			wrappedErr := fmt.Errorf("%w (%s)", err, state)
-			if attempt < cfg.attempts-1 {
-				lastErr = wrappedErr
-				fmt.Fprintf(os.Stderr, "droid startup attempt %d/%d failed during prompt wait: %v\n", attempt+1, cfg.attempts, wrappedErr)
-				time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
-				continue
-			}
-			return nil, fmt.Errorf("droid failed to start after %d attempts: %w", cfg.attempts, wrappedErr)
+			lastErr = err
+			fmt.Fprintf(os.Stderr, "droid handshake attempt %d/%d failed: %v\n", hAttempt, cfg.handshakeAttempts, err)
 		}
-		s.stableAtSend = ""
-		return s, nil
+		if handshakeOK {
+			s.stableAtSend = ""
+			return s, nil
+		}
+
+		content := s.Capture()
+		_ = s.Close()
+
+		state := fmt.Sprintf("prompt=%t startup_markers=%t", droidPromptReady(content), droidStartupMarkersReady(content))
+		wrappedErr := fmt.Errorf("startup handshake failed (%s): %w", state, lastErr)
+		if handshakeRestartsLeft > 0 {
+			handshakeRestartsLeft--
+			lastErr = wrappedErr
+			fmt.Fprintf(os.Stderr, "droid startup restarting session after handshake failure (%d restart(s) left): %v\n", handshakeRestartsLeft, wrappedErr)
+			continue
+		}
+		if attempt < cfg.attempts-1 {
+			lastErr = wrappedErr
+			fmt.Fprintf(os.Stderr, "droid startup attempt %d/%d failed after handshake retries: %v\n", attempt+1, cfg.attempts, wrappedErr)
+			time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
+			continue
+		}
+		return nil, fmt.Errorf("droid failed to start after %d attempts: %w", cfg.attempts, wrappedErr)
 	}
 	return nil, fmt.Errorf("droid failed to start after %d attempts: %w", cfg.attempts, lastErr)
+}
+
+func (d *Droid) performHandshake(s *TmuxSession, timeout time.Duration) (string, error) {
+	token := droidHandshakeToken()
+	if err := s.Send(droidHandshakePrompt(token)); err != nil {
+		return token, fmt.Errorf("send handshake prompt: %w", err)
+	}
+	if _, err := s.WaitFor(regexp.QuoteMeta(token), timeout); err != nil {
+		return token, fmt.Errorf("wait for handshake token: %w", err)
+	}
+	if _, err := s.WaitFor(d.PromptPattern(), timeout); err != nil {
+		return token, fmt.Errorf("wait for prompt after handshake: %w", err)
+	}
+	return token, nil
 }
 
 func (d *Droid) warmup() error {

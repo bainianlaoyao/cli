@@ -55,6 +55,9 @@ e2e/
 | `E2E_DROID_STARTUP_TIMEOUT` | Droid interactive startup timeout | `60s` (local), `90s` (CI) |
 | `E2E_DROID_STARTUP_ATTEMPTS` | Droid startup attempts before failing | `2` (local), `3` (CI) |
 | `E2E_DROID_WARMUP` | Enable/disable Droid bootstrap warmup | enabled in CI, disabled locally |
+| `E2E_DROID_HANDSHAKE_TIMEOUT` | Timeout for Droid handshake response | `45s` |
+| `E2E_DROID_HANDSHAKE_ATTEMPTS` | Handshake attempts per startup session | `2` |
+| `E2E_DROID_HANDSHAKE_RESTARTS` | Session restarts allowed after handshake failure | `1` |
 | `ANTHROPIC_API_KEY` | Required for Claude Code | — |
 | `GEMINI_API_KEY` | Required for Gemini CLI | — |
 | `FACTORY_API_KEY` | Required for FactoryAI Droid | — |
@@ -62,9 +65,10 @@ e2e/
 ### FactoryAI Droid startup behavior
 
 - Startup is considered ready when either:
-  - the normal input prompt is visible (`⛬` or `| >`), or
+  - the normal input prompt is visible (`| >`), or
   - Droid has rendered both startup markers (`ENTER to send` and `Current folder:`).
-- E2E attempts to wait for the normal prompt; if CI only shows startup markers, startup proceeds using marker-ready fallback.
+- After startup markers are visible, E2E runs an active handshake prompt and waits for a unique sentinel response before proceeding.
+- On Droid prompt timeout, E2E retries with a handshake probe instead of re-sending the original user prompt.
 - In CI, bootstrap also performs a best-effort Droid warmup run to reduce first-session startup flake.
 
 ## Debugging Failures

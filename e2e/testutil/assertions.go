@@ -57,11 +57,16 @@ func WaitForFileExists(t *testing.T, dir string, glob string, timeout time.Durat
 }
 
 // AssertNewCommits polls until at least `atLeast` new commits exist since setup,
-// or fails after 20 seconds. Polling handles the race where an interactive
-// agent's prompt pattern appears before its git commit lands on disk.
+// or fails after a timeout scaled by the agent's TimeoutMultiplier.
+// Polling handles the race where an interactive agent's prompt pattern appears
+// before its git commit lands on disk.
 func AssertNewCommits(t *testing.T, s *RepoState, atLeast int) {
 	t.Helper()
-	deadline := time.Now().Add(20 * time.Second)
+	wait := 20 * time.Second
+	if s.Agent != nil {
+		wait = scaledByMultiplier(wait, s.Agent.TimeoutMultiplier())
+	}
+	deadline := time.Now().Add(wait)
 	for {
 		out := GitOutput(t, s.Dir, "log", "--oneline", s.HeadBefore+"..HEAD")
 		var lines []string
@@ -72,10 +77,17 @@ func AssertNewCommits(t *testing.T, s *RepoState, atLeast int) {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("expected at least %d new commit(s), got %d after 20s", atLeast, len(lines))
+			t.Fatalf("expected at least %d new commit(s), got %d after %s", atLeast, len(lines), wait)
 		}
 		time.Sleep(500 * time.Millisecond)
 	}
+}
+
+func scaledByMultiplier(base time.Duration, multiplier float64) time.Duration {
+	if multiplier <= 0 {
+		return base
+	}
+	return time.Duration(float64(base) * multiplier)
 }
 
 // WaitForCheckpoint polls until the checkpoint branch advances from its
