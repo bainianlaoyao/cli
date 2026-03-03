@@ -28,6 +28,7 @@ type RepoState struct {
 	ConsoleLog       *os.File
 	session          agents.Session // interactive session, if started via StartSession
 	skipArtifacts    bool           // suppresses artifact capture on scenario restart
+	lastSentInput    string         // tracks last input for retry-on-timeout
 }
 
 // SetupRepo creates a fresh git repository in a temporary directory, seeds it
@@ -369,8 +370,30 @@ func (s *RepoState) WaitFor(t *testing.T, session agents.Session, pattern string
 	content, err := session.WaitFor(pattern, scaled)
 	fmt.Fprintf(s.ConsoleLog, "> pane after WaitFor(%q):\n%s\n", pattern, content)
 	if err != nil {
-		t.Fatalf("WaitFor(%q): %v", pattern, err)
+		if s.shouldRetryPromptTimeout(pattern) {
+			retryInput := s.lastSentInput
+			s.lastSentInput = "" // clear to prevent infinite retries
+			t.Logf("WaitFor(%q) timed out; retrying last prompt for droid", pattern)
+			fmt.Fprintf(s.ConsoleLog, "> [retry] re-sending %q after prompt timeout\n", retryInput)
+			if sendErr := session.Send(retryInput); sendErr != nil {
+				t.Fatalf("retry send failed: %v (original WaitFor error: %v)", sendErr, err)
+			}
+			content, err = session.WaitFor(pattern, scaled)
+			fmt.Fprintf(s.ConsoleLog, "> pane after retry WaitFor(%q):\n%s\n", pattern, content)
+		}
+		if err != nil {
+			t.Fatalf("WaitFor(%q): %v", pattern, err)
+		}
 	}
+}
+
+// shouldRetryPromptTimeout returns true when a WaitFor timeout should be
+// retried by re-sending the last prompt. This applies only to Droid sessions
+// waiting for the prompt pattern after a prompt was previously sent.
+func (s *RepoState) shouldRetryPromptTimeout(pattern string) bool {
+	return s.Agent.Name() == "factoryai-droid" &&
+		pattern == s.Agent.PromptPattern() &&
+		s.lastSentInput != ""
 }
 
 // Send sends input to an interactive session and logs it to ConsoleLog.
@@ -381,6 +404,7 @@ func (s *RepoState) Send(t *testing.T, session agents.Session, input string) {
 	if err := session.Send(input); err != nil {
 		t.Fatalf("send failed: %v", err)
 	}
+	s.lastSentInput = input
 }
 
 // PatchSettings merges extra keys into .entire/settings.json.
