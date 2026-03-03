@@ -8,6 +8,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -30,7 +32,7 @@ type Droid struct{}
 func (d *Droid) Name() string               { return "factoryai-droid" }
 func (d *Droid) Binary() string             { return "droid" }
 func (d *Droid) EntireAgent() string        { return "factoryai-droid" }
-func (d *Droid) PromptPattern() string      { return `⛬|│ >` }
+func (d *Droid) PromptPattern() string      { return `(?m)(⛬|^[│|] >)` }
 func (d *Droid) TimeoutMultiplier() float64 { return 2.0 }
 
 func (d *Droid) IsTransientError(out Output, err error) bool {
@@ -83,6 +85,21 @@ const (
 	droidCustomModelDisplayName = "claude-haiku-custom"
 	droidCustomModelBaseID      = "claude-haiku-4-5-20251001"
 	defaultDroidModel           = "custom:" + droidCustomModelBaseID
+
+	droidStartupMaxAttempts = 3
+	droidBootTimeout        = 45 * time.Second
+	droidPromptTimeout      = 60 * time.Second
+	droidResizeMaxAttempts  = 5
+	droidResizeInterval     = 200 * time.Millisecond
+	droidTargetWidth        = 200
+	droidTargetHeight       = 50
+	droidMinWidth           = 120
+	droidMinHeight          = 30
+)
+
+var (
+	droidBootPatternRe  = regexp.MustCompile(`You are standing in an open terminal|Current folder:`)
+	droidInputPatternRe = regexp.MustCompile(`(?m)^[│|] >`)
 )
 
 func (d *Droid) Bootstrap() error {
@@ -194,34 +211,146 @@ func (d *Droid) RunPrompt(ctx context.Context, dir string, prompt string, opts .
 }
 
 func (d *Droid) StartSession(ctx context.Context, dir string) (Session, error) {
-	const maxAttempts = 2
-
-	var s *TmuxSession
-	var lastErr error
-	for attempt := range maxAttempts {
+	var errs []string
+	for attempt := range droidStartupMaxAttempts {
 		name := fmt.Sprintf("droid-test-%d", time.Now().UnixNano())
-		var err error
-		s, err = NewTmuxSession(name, dir, nil, "env", "ENTIRE_TEST_TTY=0", d.Binary())
+		s, err := NewTmuxSession(name, dir, nil, "env", "ENTIRE_TEST_TTY=0", d.Binary())
 		if err != nil {
 			return nil, err
 		}
 
-		// Resize so droid's full-screen TUI has room to render the prompt area.
-		// The default 80x24 pane is too small — droid's splash + prompt needs ~30 lines.
-		_ = exec.Command("tmux", "resize-window", "-t", name, "-x", "200", "-y", "50").Run()
-
-		// Wait for the interactive prompt indicator.
-		if _, err := s.WaitFor(d.PromptPattern(), 60*time.Second); err != nil {
+		sizeText, err := ensureTmuxWindowSize(ctx, name)
+		if err != nil {
+			pane := s.Capture()
 			_ = s.Close()
-			if attempt < maxAttempts-1 {
-				lastErr = err
-				fmt.Fprintf(os.Stderr, "droid startup attempt %d/%d failed: %s\n", attempt+1, maxAttempts, err)
-				continue
-			}
-			return nil, fmt.Errorf("droid failed to start after %d attempts: %w", maxAttempts, err)
+			errs = append(
+				errs,
+				fmt.Sprintf(
+					"attempt %d: resize failed: %v (bootSeen=%t promptSeen=%t)\npane:\n%s",
+					attempt+1,
+					err,
+					droidHasBootContent(pane),
+					droidHasInputPrompt(pane),
+					pane,
+				),
+			)
+			continue
+		}
+
+		if _, err := s.WaitFor(droidBootPatternRe.String(), droidBootTimeout); err != nil {
+			pane := s.Capture()
+			_ = s.Close()
+			errs = append(
+				errs,
+				fmt.Sprintf(
+					"attempt %d: boot phase failed (size %s): %v (bootSeen=%t promptSeen=%t)\npane:\n%s",
+					attempt+1,
+					sizeText,
+					err,
+					droidHasBootContent(pane),
+					droidHasInputPrompt(pane),
+					pane,
+				),
+			)
+			continue
+		}
+
+		// Wait for the interactive input prompt indicator after the splash is rendered.
+		if _, err := s.WaitFor(droidInputPatternRe.String(), droidPromptTimeout); err != nil {
+			pane := s.Capture()
+			_ = s.Close()
+			errs = append(
+				errs,
+				fmt.Sprintf(
+					"attempt %d: input phase failed (size %s): %v (bootSeen=%t promptSeen=%t)\npane:\n%s",
+					attempt+1,
+					sizeText,
+					err,
+					droidHasBootContent(pane),
+					droidHasInputPrompt(pane),
+					pane,
+				),
+			)
+			continue
 		}
 		s.stableAtSend = ""
 		return s, nil
 	}
-	return nil, fmt.Errorf("droid failed to start after %d attempts: %w", maxAttempts, lastErr)
+	return nil, fmt.Errorf("droid failed to start after %d attempts:\n%s", droidStartupMaxAttempts, strings.Join(errs, "\n\n"))
+}
+
+func droidHasBootContent(content string) bool {
+	return droidBootPatternRe.MatchString(content)
+}
+
+func droidHasInputPrompt(content string) bool {
+	return droidInputPatternRe.MatchString(content)
+}
+
+func parseTmuxWindowSize(raw string) (int, int, error) {
+	size := strings.TrimSpace(raw)
+	parts := strings.Split(size, "x")
+	if len(parts) != 2 {
+		return 0, 0, fmt.Errorf("unexpected tmux size %q", size)
+	}
+	width, err := strconv.Atoi(parts[0])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse width from %q: %w", size, err)
+	}
+	height, err := strconv.Atoi(parts[1])
+	if err != nil {
+		return 0, 0, fmt.Errorf("parse height from %q: %w", size, err)
+	}
+	return width, height, nil
+}
+
+func readTmuxWindowSize(name string) (int, int, string, error) {
+	cmd := exec.Command("tmux", "display-message", "-p", "-t", name, "#{window_width}x#{window_height}")
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return 0, 0, "", fmt.Errorf("tmux display-message: %w\n%s", err, strings.TrimSpace(string(out)))
+	}
+	raw := string(out)
+	width, height, parseErr := parseTmuxWindowSize(raw)
+	if parseErr != nil {
+		return 0, 0, "", parseErr
+	}
+	return width, height, strings.TrimSpace(raw), nil
+}
+
+func ensureTmuxWindowSize(ctx context.Context, name string) (string, error) {
+	lastErr := errors.New("window size unknown")
+	for attempt := range droidResizeMaxAttempts {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+
+		resizeCmd := exec.Command("tmux", "resize-window", "-t", name, "-x", strconv.Itoa(droidTargetWidth), "-y", strconv.Itoa(droidTargetHeight))
+		if out, err := resizeCmd.CombinedOutput(); err != nil {
+			lastErr = fmt.Errorf("tmux resize-window: %w\n%s", err, strings.TrimSpace(string(out)))
+			time.Sleep(droidResizeInterval)
+			continue
+		}
+
+		width, height, text, err := readTmuxWindowSize(name)
+		if err != nil {
+			lastErr = err
+			time.Sleep(droidResizeInterval)
+			continue
+		}
+		if width >= droidMinWidth && height >= droidMinHeight {
+			return text, nil
+		}
+		lastErr = fmt.Errorf(
+			"window remained %dx%d after resize attempt %d/%d (minimum %dx%d)",
+			width,
+			height,
+			attempt+1,
+			droidResizeMaxAttempts,
+			droidMinWidth,
+			droidMinHeight,
+		)
+		time.Sleep(droidResizeInterval)
+	}
+	return "", lastErr
 }
