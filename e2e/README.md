@@ -1,6 +1,6 @@
 # E2E Tests
 
-End-to-end tests for the `entire` CLI against real agents (Claude Code, Gemini CLI, OpenCode).
+End-to-end tests for the `entire` CLI against real agents (Claude Code, Gemini CLI, OpenCode, FactoryAI Droid).
 
 ## Commands
 
@@ -9,6 +9,7 @@ mise run test:e2e [filter]                          # run filtered (or omit filt
 mise run test:e2e --agent claude-code [filter]       # Claude Code only
 mise run test:e2e --agent gemini-cli [filter]        # Gemini CLI only
 mise run test:e2e --agent opencode [filter]          # OpenCode only
+mise run test:e2e --agent factoryai-droid [filter]   # FactoryAI Droid only
 go build ./...                                      # compile check (no agent CLI needed)
 ```
 
@@ -46,13 +47,25 @@ e2e/
 
 | Variable | Description | Default |
 |----------|-------------|---------|
-| `E2E_AGENT` | Agent to test (`claude-code`, `gemini-cli`, `opencode`) | all registered |
+| `E2E_AGENT` | Agent to test (`claude-code`, `gemini-cli`, `opencode`, `factoryai-droid`) | all registered |
 | `E2E_ENTIRE_BIN` | Path to a pre-built `entire` binary | builds from source |
 | `E2E_TIMEOUT` | Timeout per prompt | `2m` |
 | `E2E_KEEP_REPOS` | Set to `1` to preserve temp repos after test | unset |
 | `E2E_ARTIFACT_DIR` | Override artifact output directory | `e2e/artifacts/<timestamp>` |
+| `E2E_DROID_STARTUP_TIMEOUT` | Droid interactive startup timeout | `60s` (local), `90s` (CI) |
+| `E2E_DROID_STARTUP_ATTEMPTS` | Droid startup attempts before failing | `2` (local), `3` (CI) |
+| `E2E_DROID_WARMUP` | Enable/disable Droid bootstrap warmup | enabled in CI, disabled locally |
 | `ANTHROPIC_API_KEY` | Required for Claude Code | — |
 | `GEMINI_API_KEY` | Required for Gemini CLI | — |
+| `FACTORY_API_KEY` | Required for FactoryAI Droid | — |
+
+### FactoryAI Droid startup behavior
+
+- Startup is considered ready when either:
+  - the normal input prompt is visible (`⛬` or `| >`), or
+  - Droid has rendered both startup markers (`ENTER to send` and `Current folder:`).
+- After startup readiness is detected, E2E still waits for the normal prompt before proceeding.
+- In CI, bootstrap also performs a best-effort Droid warmup run to reduce first-session startup flake.
 
 ## Debugging Failures
 
@@ -80,7 +93,7 @@ To diagnose: read `console.log` in the failing test's artifact directory. Compar
 
 ## CI Workflows
 
-- **`.github/workflows/e2e.yml`** — Runs full suite on push to main. Matrix: `[claude, opencode, gemini]`.
+- **`.github/workflows/e2e.yml`** — Runs full suite on push to main. Matrix: `[claude-code, opencode, gemini-cli, factoryai-droid]`.
 - **`.github/workflows/e2e-isolated.yml`** — Manual dispatch for debugging a single test. Inputs: agent + test name filter.
 
 Both workflows run `go run ./e2e/bootstrap` before tests to handle agent-specific CI setup (auth config, warmup).
