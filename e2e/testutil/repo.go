@@ -370,6 +370,11 @@ func (s *RepoState) WaitFor(t *testing.T, session agents.Session, pattern string
 	content, err := session.WaitFor(pattern, scaled)
 	fmt.Fprintf(s.ConsoleLog, "> pane after WaitFor(%q):\n%s\n", pattern, content)
 	if err != nil {
+		if s.shouldTreatInitialDroidPromptTimeoutAsReady(pattern, content) {
+			t.Logf("WaitFor(%q) timed out; treating droid startup markers as ready", pattern)
+			fmt.Fprintf(s.ConsoleLog, "> [startup-fallback] treating marker-ready droid pane as ready for %q\n", pattern)
+			return
+		}
 		if s.shouldRetryPromptTimeout(pattern) {
 			retryInput := s.lastSentInput
 			s.lastSentInput = "" // clear to prevent infinite retries
@@ -394,6 +399,14 @@ func (s *RepoState) shouldRetryPromptTimeout(pattern string) bool {
 	return s.Agent.Name() == "factoryai-droid" &&
 		pattern == s.Agent.PromptPattern() &&
 		s.lastSentInput != ""
+}
+
+func (s *RepoState) shouldTreatInitialDroidPromptTimeoutAsReady(pattern, content string) bool {
+	return s.Agent.Name() == "factoryai-droid" &&
+		pattern == s.Agent.PromptPattern() &&
+		s.lastSentInput == "" &&
+		strings.Contains(content, "ENTER to send") &&
+		strings.Contains(content, "Current folder:")
 }
 
 // Send sends input to an interactive session and logs it to ConsoleLog.

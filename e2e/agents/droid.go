@@ -291,6 +291,15 @@ func (d *Droid) StartSession(ctx context.Context, dir string) (Session, error) {
 		// Phase 2: wait for the input prompt indicator used by test waits.
 		if _, err := s.WaitFor(d.PromptPattern(), cfg.timeout); err != nil {
 			content := s.Capture()
+
+			// Some CI runs render startup markers but never paint the glyph prompt
+			// before first input. Treat marker-ready as usable for startup.
+			if droidStartupMarkersReady(content) {
+				fmt.Fprintf(os.Stderr, "droid startup attempt %d/%d: prompt not visible, continuing with startup markers only\n", attempt+1, cfg.attempts)
+				s.stableAtSend = ""
+				return s, nil
+			}
+
 			_ = s.Close()
 
 			state := fmt.Sprintf("prompt=%t startup_markers=%t", droidPromptReady(content), droidStartupMarkersReady(content))

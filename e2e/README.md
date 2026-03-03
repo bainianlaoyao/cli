@@ -64,7 +64,7 @@ e2e/
 - Startup is considered ready when either:
   - the normal input prompt is visible (`⛬` or `| >`), or
   - Droid has rendered both startup markers (`ENTER to send` and `Current folder:`).
-- After startup readiness is detected, E2E still waits for the normal prompt before proceeding.
+- E2E attempts to wait for the normal prompt; if CI only shows startup markers, startup proceeds using marker-ready fallback.
 - In CI, bootstrap also performs a best-effort Droid warmup run to reduce first-session startup flake.
 
 ## Debugging Failures
