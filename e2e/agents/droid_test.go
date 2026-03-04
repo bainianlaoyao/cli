@@ -80,6 +80,9 @@ func TestDroidStartupConfigFromEnv_Defaults(t *testing.T) {
 	if cfg.warmup {
 		t.Fatal("warmup=true, want false")
 	}
+	if cfg.warmupTimeout != 60*time.Second {
+		t.Fatalf("warmupTimeout=%s, want 60s", cfg.warmupTimeout)
+	}
 }
 
 func TestDroidStartupConfigFromEnv_Overrides(t *testing.T) {
@@ -87,6 +90,7 @@ func TestDroidStartupConfigFromEnv_Overrides(t *testing.T) {
 	t.Setenv("E2E_DROID_STARTUP_TIMEOUT", "2m15s")
 	t.Setenv("E2E_DROID_STARTUP_ATTEMPTS", "5")
 	t.Setenv("E2E_DROID_WARMUP", "0")
+	t.Setenv("E2E_DROID_WARMUP_TIMEOUT", "45s")
 
 	cfg := droidStartupConfigFromEnv()
 
@@ -98,5 +102,8 @@ func TestDroidStartupConfigFromEnv_Overrides(t *testing.T) {
 	}
 	if cfg.warmup {
 		t.Fatal("warmup=true, want false")
+	}
+	if cfg.warmupTimeout != 45*time.Second {
+		t.Fatalf("warmupTimeout=%s, want 45s", cfg.warmupTimeout)
 	}
 }

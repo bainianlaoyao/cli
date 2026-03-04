@@ -87,22 +87,25 @@ const (
 )
 
 type droidStartupConfig struct {
-	attempts int
-	timeout  time.Duration
-	warmup   bool
+	attempts      int
+	timeout       time.Duration
+	warmup        bool
+	warmupTimeout time.Duration
 }
 
 func droidStartupConfigFromEnv() droidStartupConfig {
 	cfg := droidStartupConfig{
-		attempts: 2,
-		timeout:  60 * time.Second,
-		warmup:   false,
+		attempts:      2,
+		timeout:       60 * time.Second,
+		warmup:        false,
+		warmupTimeout: 60 * time.Second,
 	}
 
 	if os.Getenv("CI") != "" {
 		cfg.attempts = 3
 		cfg.timeout = 90 * time.Second
 		cfg.warmup = true
+		cfg.warmupTimeout = 90 * time.Second
 	}
 
 	if raw := os.Getenv("E2E_DROID_STARTUP_ATTEMPTS"); raw != "" {
@@ -113,6 +116,11 @@ func droidStartupConfigFromEnv() droidStartupConfig {
 	if raw := os.Getenv("E2E_DROID_STARTUP_TIMEOUT"); raw != "" {
 		if v, err := time.ParseDuration(raw); err == nil && v > 0 {
 			cfg.timeout = v
+		}
+	}
+	if raw := os.Getenv("E2E_DROID_WARMUP_TIMEOUT"); raw != "" {
+		if v, err := time.ParseDuration(raw); err == nil && v > 0 {
+			cfg.warmupTimeout = v
 		}
 	}
 	if raw := os.Getenv("E2E_DROID_WARMUP"); raw != "" {
@@ -276,8 +284,34 @@ func (d *Droid) StartSession(ctx context.Context, dir string) (Session, error) {
 			return nil, fmt.Errorf("droid failed to start after %d attempts: %w", cfg.attempts, err)
 		}
 
-		// Startup succeeded. Clear stableAtSend so the first WaitFor after
-		// Send doesn't require a content change relative to startup content.
+		// Interactive warmup: send a lightweight prompt to ensure droid
+		// can process input. The first interactive prompt often has extra
+		// initialization delay in CI.
+		if cfg.warmup {
+			if err := s.Send("Reply with OK and nothing else. Do not create files or run commands."); err != nil {
+				_ = s.Close()
+				lastErr = fmt.Errorf("send warmup: %w", err)
+				if attempt < cfg.attempts-1 {
+					fmt.Fprintf(os.Stderr, "droid warmup send attempt %d/%d failed: %s\n", attempt+1, cfg.attempts, err)
+					time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
+					continue
+				}
+				return nil, fmt.Errorf("droid failed to start after %d attempts: %w", cfg.attempts, lastErr)
+			}
+			if _, err := s.WaitFor("", cfg.warmupTimeout); err != nil {
+				_ = s.Close()
+				lastErr = fmt.Errorf("warmup response: %w", err)
+				if attempt < cfg.attempts-1 {
+					fmt.Fprintf(os.Stderr, "droid warmup response attempt %d/%d failed: %s\n", attempt+1, cfg.attempts, err)
+					time.Sleep(time.Duration(attempt+1) * 2 * time.Second)
+					continue
+				}
+				return nil, fmt.Errorf("droid failed to start after %d attempts: %w", cfg.attempts, lastErr)
+			}
+		}
+
+		// Clear stableAtSend so the first WaitFor after Send doesn't
+		// require a content change relative to startup/warmup content.
 		s.stableAtSend = ""
 		return s, nil
 	}
