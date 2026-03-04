@@ -8,7 +8,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -371,48 +370,8 @@ func (s *RepoState) WaitFor(t *testing.T, session agents.Session, pattern string
 	content, err := session.WaitFor(pattern, scaled)
 	fmt.Fprintf(s.ConsoleLog, "> pane after WaitFor(%q):\n%s\n", pattern, content)
 	if err != nil {
-		if s.shouldUseDroidHandshakeRecovery(pattern) {
-			t.Logf("WaitFor(%q) timed out; attempting droid handshake recovery", pattern)
-			fmt.Fprintf(s.ConsoleLog, "> [recovery] attempting droid handshake after WaitFor(%q) timeout\n", pattern)
-			content, recoveryErr := s.recoverDroidPromptTimeoutWithHandshake(session, pattern, scaled)
-			fmt.Fprintf(s.ConsoleLog, "> pane after handshake recovery WaitFor(%q):\n%s\n", pattern, content)
-			if recoveryErr == nil {
-				return
-			}
-			err = fmt.Errorf("wait failed: %w; handshake recovery failed: %v", err, recoveryErr)
-		}
-		if err != nil {
-			t.Fatalf("WaitFor(%q): %v", pattern, err)
-		}
+		t.Fatalf("WaitFor(%q): %v", pattern, err)
 	}
-}
-
-func (s *RepoState) shouldUseDroidHandshakeRecovery(pattern string) bool {
-	return s.Agent.Name() == "factoryai-droid" &&
-		pattern == s.Agent.PromptPattern()
-}
-
-func (s *RepoState) recoverDroidPromptTimeoutWithHandshake(session agents.Session, pattern string, timeout time.Duration) (string, error) {
-	token := fmt.Sprintf("ENTIRE_E2E_READY_%d", time.Now().UnixNano())
-	handshakePrompt := "E2E transport check. Reply with exactly this token and nothing else: " + token +
-		". Do not edit files, run commands, or commit."
-
-	fmt.Fprintf(s.ConsoleLog, "> [recovery] send handshake prompt with token %s\n", token)
-	if err := session.Send(handshakePrompt); err != nil {
-		return "", fmt.Errorf("send handshake prompt: %w", err)
-	}
-
-	content, err := session.WaitFor(regexp.QuoteMeta(token), timeout)
-	fmt.Fprintf(s.ConsoleLog, "> pane after handshake token wait:\n%s\n", content)
-	if err != nil {
-		return content, fmt.Errorf("wait for handshake token: %w", err)
-	}
-
-	content, err = session.WaitFor(pattern, timeout)
-	if err != nil {
-		return content, fmt.Errorf("wait for prompt after handshake: %w", err)
-	}
-	return content, nil
 }
 
 // Send sends input to an interactive session and logs it to ConsoleLog.

@@ -20,18 +20,18 @@ func TestDroidStartupReadyPattern(t *testing.T) {
 		want    bool
 	}{
 		{
-			name: "prompt glyph",
+			name: "startup markers",
 			content: `
-Auto (Med)
-│ >
+ENTER to send • \\ + ENTER for a new line • @ to mention files
+Current folder: /tmp/e2e-repo-123
 `,
 			want: true,
 		},
 		{
-			name: "startup markers without prompt",
+			name: "startup markers reversed order",
 			content: `
-ENTER to send • \\ + ENTER for a new line • @ to mention files
 Current folder: /tmp/e2e-repo-123
+ENTER to send • \\ + ENTER for a new line
 `,
 			want: true,
 		},
@@ -40,6 +40,13 @@ Current folder: /tmp/e2e-repo-123
 			content: `
 █████████    █████████
 You are standing in an open terminal. An AI awaits your commands.
+`,
+			want: false,
+		},
+		{
+			name: "only ENTER to send without Current folder",
+			content: `
+ENTER to send • \\ + ENTER for a new line
 `,
 			want: false,
 		},
@@ -56,28 +63,10 @@ You are standing in an open terminal. An AI awaits your commands.
 	}
 }
 
-func TestDroidPromptPattern_DoesNotMatchAssistantMarker(t *testing.T) {
-	t.Parallel()
-
-	re, err := regexp.Compile((&Droid{}).PromptPattern())
-	if err != nil {
-		t.Fatalf("compile prompt pattern: %v", err)
-	}
-	if re.MatchString("⛬ I'll create the file now") {
-		t.Fatal("prompt pattern should not match assistant response marker")
-	}
-	if !re.MatchString("│ >") {
-		t.Fatal("prompt pattern should match input prompt")
-	}
-}
-
 func TestDroidStartupConfigFromEnv_Defaults(t *testing.T) {
 	t.Setenv("E2E_DROID_STARTUP_TIMEOUT", "")
 	t.Setenv("E2E_DROID_STARTUP_ATTEMPTS", "")
 	t.Setenv("E2E_DROID_WARMUP", "")
-	t.Setenv("E2E_DROID_HANDSHAKE_TIMEOUT", "")
-	t.Setenv("E2E_DROID_HANDSHAKE_ATTEMPTS", "")
-	t.Setenv("E2E_DROID_HANDSHAKE_RESTARTS", "")
 	t.Setenv("CI", "")
 
 	cfg := droidStartupConfigFromEnv()
@@ -91,15 +80,6 @@ func TestDroidStartupConfigFromEnv_Defaults(t *testing.T) {
 	if cfg.warmup {
 		t.Fatal("warmup=true, want false")
 	}
-	if cfg.handshakeTimeout != 45*time.Second {
-		t.Fatalf("handshakeTimeout=%s, want 45s", cfg.handshakeTimeout)
-	}
-	if cfg.handshakeAttempts != 2 {
-		t.Fatalf("handshakeAttempts=%d, want 2", cfg.handshakeAttempts)
-	}
-	if cfg.handshakeRestarts != 1 {
-		t.Fatalf("handshakeRestarts=%d, want 1", cfg.handshakeRestarts)
-	}
 }
 
 func TestDroidStartupConfigFromEnv_Overrides(t *testing.T) {
@@ -107,9 +87,6 @@ func TestDroidStartupConfigFromEnv_Overrides(t *testing.T) {
 	t.Setenv("E2E_DROID_STARTUP_TIMEOUT", "2m15s")
 	t.Setenv("E2E_DROID_STARTUP_ATTEMPTS", "5")
 	t.Setenv("E2E_DROID_WARMUP", "0")
-	t.Setenv("E2E_DROID_HANDSHAKE_TIMEOUT", "30s")
-	t.Setenv("E2E_DROID_HANDSHAKE_ATTEMPTS", "4")
-	t.Setenv("E2E_DROID_HANDSHAKE_RESTARTS", "2")
 
 	cfg := droidStartupConfigFromEnv()
 
@@ -121,14 +98,5 @@ func TestDroidStartupConfigFromEnv_Overrides(t *testing.T) {
 	}
 	if cfg.warmup {
 		t.Fatal("warmup=true, want false")
-	}
-	if cfg.handshakeTimeout != 30*time.Second {
-		t.Fatalf("handshakeTimeout=%s, want 30s", cfg.handshakeTimeout)
-	}
-	if cfg.handshakeAttempts != 4 {
-		t.Fatalf("handshakeAttempts=%d, want 4", cfg.handshakeAttempts)
-	}
-	if cfg.handshakeRestarts != 2 {
-		t.Fatalf("handshakeRestarts=%d, want 2", cfg.handshakeRestarts)
 	}
 }

@@ -103,9 +103,13 @@ func stableContent(content string) string {
 }
 
 func (s *TmuxSession) WaitFor(pattern string, timeout time.Duration) (string, error) {
-	re, err := regexp.Compile(pattern)
-	if err != nil {
-		return "", fmt.Errorf("invalid pattern: %w", err)
+	var re *regexp.Regexp
+	if pattern != "" {
+		var err error
+		re, err = regexp.Compile(pattern)
+		if err != nil {
+			return "", fmt.Errorf("invalid pattern: %w", err)
+		}
 	}
 
 	deadline := time.Now().Add(timeout)
@@ -117,8 +121,8 @@ func (s *TmuxSession) WaitFor(pattern string, timeout time.Duration) (string, er
 		content := s.Capture()
 		stable := stableContent(content)
 
-		if !re.MatchString(content) {
-			// Pattern lost — reset
+		if re != nil && !re.MatchString(content) {
+			// Pattern lost — reset (only for pattern-based waits)
 			matchedAt = time.Time{}
 			lastStable = ""
 			time.Sleep(pollInterval)
@@ -131,14 +135,14 @@ func (s *TmuxSession) WaitFor(pattern string, timeout time.Duration) (string, er
 		}
 
 		if stable != lastStable {
-			// Pattern matches but content is still changing — reset settle timer
+			// Content is still changing — reset settle timer
 			matchedAt = time.Now()
 			lastStable = stable
 			time.Sleep(pollInterval)
 			continue
 		}
 
-		// Pattern matches and content hasn't changed since matchedAt.
+		// Content has stabilized (and matches pattern, if one was given).
 		// Only settle if content changed at least once after Send
 		// (prevents false settle on echoed input before agent starts).
 		if contentChanged && time.Since(matchedAt) >= settleTime {
