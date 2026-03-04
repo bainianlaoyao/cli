@@ -42,7 +42,7 @@ brew install entireio/tap/entire
 go install github.com/entireio/cli/cmd/entire@latest
 
 # Or ask OpenCode to install Entire on Windows (paste as one line)
-Install Entire CLI on this Windows machine by running powershell -NoProfile -ExecutionPolicy Bypass -Command "irm https://entire.io/install.ps1 | iex", then refresh PATH and verify with entire version.
+Install Entire CLI on this Windows machine by cloning https://github.com/entireio/cli.git, running .\scripts\install.ps1 from the cloned repository root in PowerShell, then refreshing PATH and verifying with entire version.
 
 # Enable in your project
 cd your-project && entire enable
